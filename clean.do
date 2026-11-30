@@ -807,9 +807,8 @@ foreach v of local ready {
 }
 
 * facilities with no audit data at all
-list current_fp_name n_mc if fac_tag & missing(un_s2_3a_oralpill)
+list current_fp_name n_mc if fac_tag & missing(un_s2_3a_oralpill) // two facilities missing (20503, 22064)
 count
-
  
 * ---- 1. provider-level domain scores (share of items met) ----
 egen q_ready  = rowmean(`ready')
@@ -828,7 +827,7 @@ collapse (mean) q_ready q_fp q_mmi q_resp q_transp ///
          (first) n_mc, by(current_fp_name)
 
 isid current_fp_name
-count                            // 41
+count                            // 136
 
 * ---- 3. composite index: equal-weighted mean of 5 domains ----
 gen quality = (q_ready + q_fp + q_mmi + q_resp + q_transp) / 5   // missing if any domain missing
@@ -855,7 +854,7 @@ tab quality_top25                // with N=41, ties can push this above 10-11
 save "M:\개인자료\analysis_UNC\data\fp_quality_facility.dta", replace
 * later: merge m:1 facility_id using "fp_quality_facility.dta"
 
-				 *******************************************************  
+				                 *******************************************************  
 								 **** Facility level data+MC ----- Women data merge ****
 								 ******************************************************* 		
 
@@ -873,143 +872,148 @@ drop _merge
    // -----------------------------------------
 
 
-//construct the quality indicators 
-**Quality (alternative - 19 items: Sudhinaraset et al 2018)
-* a. autonomy and respect (14 items)
-gen q_intro = s6_4intro == 1
-recode q_intro (0=.) if missing(s6_4intro)
-la val q_intro yn
-la var q_intro "Quality - Provider Introduced"
+/*==============================================================================
+  Person-Centered Family Planning (PCFP) index - Kenya
+  Based on: Sudhinaraset M, Afulani PA, Diamond-Smith N, Golub G, Srivastava A.
+            "Development of a Person-Centered Family Planning Scale in India and
+            Kenya." Studies in Family Planning 2018;49(3):237-258.
+            doi:10.1111/sifp.12069
 
-gen q_byname = s6_5byname == 1
-recode q_byname (0=.) if missing(s6_5byname)
-la val q_byname yn
-la var q_byname "Quality - Called by Name"
+  Kenya scale = 20 items, 2 subscales:
+    A. Autonomy, respectful care & communication (14 items)
+    B. Health facility environment (6 items)
+  Plus three extra indices that are NOT part of PCFP but that the survey supports:
+    C. Mistreatment (s6_22a*)
+    D. Counseling / informed choice (s7_1-s7_5)
+    E. Autonomy / freedom from provider pressure at last visit (s7_22-s7_25)
 
-gen q_respect = s6_6respect == 1
-recode q_respect (0=.) if missing(s6_6respect)
-la val q_respect yn
-la var q_respect "Quality - Treated with Respect"
+  !! STEP 0 IS REQUIRED: check the numeric codes and set the locals below.
+==============================================================================*/
 
-gen q_friendly = s6_7friendly == 1
-recode q_friendly (0=.) if missing(s6_7friendly)
-la val q_friendly yn
-la var q_friendly "Quality - Provider Friendly" 
- 
-gen q_care = s6_8care == 1
-recode q_care (0=.) if missing(s6_8care)
-la val q_care yn
-la var q_care "Quality - Provider Showed Care"
+//# -----------------------------------------------------------------------
+//# 0. CHECK CODES FIRST
+//# -----------------------------------------------------------------------
+label list yn                  // is No coded 0 or 2? set local NO below
+label list s6_3timespent       // assumed 1=very short 2=a little long 3=somewhat long 4=very long
+label list s6_19hygiene        // assumed 1=very clean 2=clean 3=dirty 4=very dirty
+label list s6_15companion      // assumed 1=yes 2=no 88=DK
 
-gen q_decision = s6_10decision == 1
-recode q_decision (0=.) if missing(s6_10decision)
-la val q_decision yn
-la var q_decision "Quality - Involved in Decision"
+local YES 1
+local NO  0                    // change to 2 if yn uses 1=Yes 2=No
 
-gen q_language = s6_11language == 1
-recode q_language (0=.) if missing(s6_11language)
-la val q_language yn
-la var q_language "Quality - Spoke in Understood Language" 
- 
-gen q_questions = s6_12questions == 1
-recode q_questions (0=.) if missing(s6_12questions)
-la val q_questions yn
+capture label drop yn01
+label define yn01 0 "No" 1 "Yes"
+
+//# -----------------------------------------------------------------------
+//# 1. RECODE ITEMS (1 = positive, 0 = negative, everything else = missing)
+//# -----------------------------------------------------------------------
+* Yes/No items: new name = raw name without "s6_<number>"
+foreach v in s6_4intro s6_5byname s6_6respect s6_7friendly s6_8care      ///
+             s6_9confiden s6_10decision s6_11language s6_12questions     ///
+             s6_13feeling s6_14attention s6_16bestcare s6_17trust        ///
+             s6_18enough s6_20water s6_21elec s6_22safety {
+    local new = regexr("`v'", "^s6_[0-9]+", "")
+    gen byte q_`new' = .
+    replace  q_`new' = 1 if `v' == `YES'
+    replace  q_`new' = 0 if `v' == `NO'
+    label values q_`new' yn01
+}
+
+* Wait time: short (very short / a little long) = 1
+gen byte q_timespent = .
+replace  q_timespent = 1 if inlist(s6_3timespent, 1, 2)
+replace  q_timespent = 0 if inlist(s6_3timespent, 3, 4)
+label values q_timespent yn01
+
+* Cleanliness: very clean / clean = 1
+gen byte q_hygiene = .
+replace  q_hygiene = 1 if inlist(s6_19hygiene, 1, 2)
+replace  q_hygiene = 0 if inlist(s6_19hygiene, 3, 4)
+label values q_hygiene yn01
+
+* Companion (kept for descriptives, excluded from index)
+gen byte q_companion = .
+replace  q_companion = 1 if s6_15companion == 1
+replace  q_companion = 0 if s6_15companion == 0
+label values q_companion yn01
+
+* Labels
+la var q_timespent "Quality - Time Spent (1=Short Wait)"
+la var q_intro     "Quality - Provider Introduced"
+la var q_byname    "Quality - Called by Name"
+la var q_respect   "Quality - Treated with Respect"
+la var q_friendly  "Quality - Provider Friendly"
+la var q_care      "Quality - Provider Showed Care"
+la var q_decision  "Quality - Involved in Decision"
+la var q_language  "Quality - Spoke in Understood Language"
 la var q_questions "Quality - Allowed to Ask Questions"
+la var q_feeling   "Quality - Asked How Feeling"
+la var q_attention "Quality - Gave Full Attention"
+la var q_bestcare  "Quality - Received Best Care"
+la var q_trust     "Quality - Trusted Provider"
+la var q_companion "Quality - Allowed Companion"
+la var q_confiden  "Quality - Confidentiality Maintained"
+la var q_enough    "Quality - Enough Staff"
+la var q_hygiene   "Quality - Clean/Hygienic Facility"
+la var q_water     "Quality - Water Available"
+la var q_elec      "Quality - Electricity Available"
+la var q_safety    "Quality - Felt Safe at Facility"
 
-gen q_feeling = s6_13feeling == 1
-recode q_feeling (0=.) if missing(s6_13feeling)
-la val q_feeling yn
-la var q_feeling "Quality - Asked How Feeling"
 
-gen q_attention = s6_14attention == 1
-recode q_attention (0=.) if missing(s6_14attention)
-la val q_attention yn
-la var q_attention "Quality - Gave Full Attention" 
- 
-gen q_bestcare = s6_16bestcare == 1
-recode q_bestcare (0=.) if missing(s6_16bestcare)
-la val q_bestcare yn
-la var q_bestcare "Quality - Received Best Care"
-
-gen q_trust = s6_17trust == 1
-recode q_trust (0=.) if missing(s6_17trust)
-la val q_trust yn
-la var q_trust "Quality - Trusted Provider"
-
-gen q_timespent = inrange(s6_3timespent, 1, 2)
-    replace q_timespent = . if missing(s6_3timespent)
-    label variable q_timespent "Quality - Time Spent (1=Short Wait)"
-    label values q_timespent yn
-
-gen q_companion = s6_15companion
-    replace q_companion = 0 if q_companion == 2
-    replace q_companion = . if q_companion == 88
-    label variable q_companion "Quality - Allowed Companion"
-    label values q_companion yn //consider this variable to omit in the index - not a constant sample size to make the index 
-	
-//* b. health facility climate (6 items)
-gen q_enough = s6_18enough == 1
-recode q_enough (0=.) if missing(s6_18enough)
-la val q_enough yn
-la var q_enough "Quality - Enough Staff"
-
-gen q_hygiene = (s6_19hygiene == 1 | s6_19hygiene ==2) 
-recode q_hygiene (0=.) if missing(s6_19hygiene)
-la val q_hygiene yn
-la var q_hygiene "Quality - Clean/Hygienic Facility"
-
-gen q_water = s6_20water == 1
-recode q_water (0=.) if missing(s6_20water)
-la val q_water yn
-la var q_water "Quality - Water Available"
-
-gen q_elec = s6_21elec == 1
-recode q_elec (0=.) if missing(s6_21elec)
-la val q_elec yn
-la var q_elec  "Quality - Electricity Available"  
-
-gen q_safety = s6_22safety == 1
-recode q_safety (0=.) if missing(s6_22safety)
-la val q_safety yn
-la var q_safety "Quality - Felt Safe at Facility" 
-
-gen q_confiden = s6_9confiden == 1
-recode q_confiden (0=.) if missing(s6_9confiden)
-la val q_confiden yn
-la var q_confiden "Quality - Confidentiality Maintained"
- 
 //# -----------------------------------------------------------------------
-//# QUALITY INDEX SCORES (Sudhinaraset et al 2018)
+//# 2. QUALITY INDEX SCORES (Sudhinaraset et al. 2018, Table 3)
+//#    q_companion excluded -> 19 items
 //# -----------------------------------------------------------------------
-* a. Autonomy and Respect score (14 items, range 0-14)
- egen q_autonomy_score = rowtotal(q_timespent q_intro q_byname q_respect ///
-    q_friendly q_care q_decision q_language q_questions q_feeling /// 
-    q_attention q_bestcare q_trust), missing 
-label variable q_autonomy_score "Quality Score - Autonomy and Respect (0-13)" /// 
+local autonomy q_timespent q_intro q_byname q_respect q_friendly q_care ///
+               q_decision q_language q_questions q_feeling q_attention  ///
+               q_bestcare q_trust                                        // 13 items
+local climate  q_confiden q_enough q_hygiene q_water q_elec q_safety     // 6 items
+local total    `autonomy' `climate'                                      // 19 items
 
-**excluded q_companion
+* Reliability
+alpha `autonomy', item
+alpha `climate',  item
+alpha `total',    item
 
-* b. Health Facility Climate score (6 items, range 0-6)
- egen q_climate_score = rowtotal(q_enough q_hygiene q_water q_elec ///
-    q_safety q_confiden), missing
-label variable q_climate_score "Quality Score - Health Facility Climate (0-6)" /// 
+* Drop if re-running
+capture drop q_autonomy_n q_climate_n q_total_n                 ///
+             q_autonomy_mean q_climate_mean q_total_mean        ///
+             q_autonomy_score q_climate_score q_total_score     ///
+             b_autonomy_score b_climate_score b_total_score     ///
+             b_total_score_equalwgt
 
-* c. Overall Quality Index (all 19 items, range 0-19)
- egen q_total_score = rowtotal(q_timespent q_intro q_byname q_respect ///
-    q_friendly q_care q_decision q_language q_questions q_feeling ///
-    q_attention  q_bestcare q_trust /// 
-    q_enough q_hygiene q_water q_elec q_safety q_confiden), missing 
-	
-label variable q_total_score "Quality Score - Overall Index (0-19)" 
+* Number of answered items and means
+egen q_autonomy_n    = rownonmiss(`autonomy')
+egen q_climate_n     = rownonmiss(`climate')
+egen q_total_n       = rownonmiss(`total')
+egen q_autonomy_mean = rowmean(`autonomy')
+egen q_climate_mean  = rowmean(`climate')
+egen q_total_mean    = rowmean(`total')
+tab q_total_n
 
-	** excluded q_companionq_companion
+* Sum scores (complete cases)
+gen q_autonomy_score = q_autonomy_mean * 13 if q_autonomy_n == 13
+gen q_climate_score  = q_climate_mean  * 6  if q_climate_n  == 6
+gen q_total_score    = q_total_mean    * 19 if q_total_n    == 19
+label variable q_autonomy_score "Quality Score - Autonomy and Respect (0-13)"
+label variable q_climate_score  "Quality Score - Health Facility Climate (0-6)"
+label variable q_total_score    "Quality Score - Overall Index (0-19)"
 
-* c. Overall Quality Index (all 19 items, range 0-19)
- gen b_total_score_20 = q_total_score/19
- gen b_autonomy_score = q_autonomy_score/13
- gen b_climate_score = q_climate_score/6
-	
-  egen b_total_score_equalwgt = rowmean(b_autonomy_score  b_climate_score) 
+* Proportion scores (0-1)
+gen b_autonomy_score = q_autonomy_mean if !missing(q_autonomy_score)
+gen b_climate_score  = q_climate_mean  if !missing(q_climate_score)
+gen b_total_score    = q_total_mean    if !missing(q_total_score)
+label variable b_autonomy_score "Quality - Autonomy and Respect (proportion, 0-1)"
+label variable b_climate_score  "Quality - Health Facility Climate (proportion, 0-1)"
+label variable b_total_score    "Quality - Overall (proportion, 0-1)"
+
+* Equal-weight index (each subscale counts 50%)
+egen b_total_score_equalwgt = rowmean(b_autonomy_score b_climate_score)
+replace b_total_score_equalwgt = . if missing(b_autonomy_score, b_climate_score)
+label variable b_total_score_equalwgt "Quality - Overall, equal subscale weights (0-1)"
+
+summarize q_*_score b_*
+
  
 save "M:\개인자료\empowerment_analysis.dta", replace  
 	
