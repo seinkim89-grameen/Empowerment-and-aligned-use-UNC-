@@ -163,11 +163,13 @@ label variable b_religion_fp_noimpact "Religion does NOT influence FP decisions"
 *--- A2.6 Age at first sex 18+ -------------------------------------------------
 gen byte b_firstsex_age18above = .
 replace b_firstsex_age18above = 0 if inrange(s10_4age, 1, 17)
-replace b_firstsex_age18above = 1 if inrange(s10_4age, 18, 87)
+replace b_firstsex_age18above = 1 if inrange(s10_4age, 18, 87 )  
 label define firstsex_age18above 1 "First sex at 18 or above" ///
                                  0 "First sex below 18", replace
 label values b_firstsex_age18above firstsex_age18above
 label variable b_firstsex_age18above "Age at first sex 18 or above"
+
+** refuse to answer / DK - 88 as missing 
 	
 *--- A2.7 Age at first cohabitation 18+ (approximate) --------------------------
 * [CHECK] s10_3startliving / s1_2dobyr may have DK codes (e.g. 9998); check:
@@ -246,6 +248,7 @@ replace b_economic = b_economic / 2
 
 egen b_lifecourse = rowtotal(b_agecohab b_firstsex_age18above), m
 replace b_lifecourse = b_lifecourse / 2
+//replace b_lifecourse = .5 if missing(b_lifecourse)
 
 egen b_social_mobility = rowtotal(b_s12_9family_re b_s12_10want_re ///
     b_s12_11hhduties_re), m
@@ -324,6 +327,12 @@ label variable b_empowerment "Empowerment, 8 components (social = 50%)"
 gen b_empowerment_social_sum = (b_secondary + b_economic + b_lifecourse + ///
                                 b_social_total + b_health_seeking) / 5
 label variable b_empowerment_social_sum "Empowerment, 5 equal-weight domains"
+
+* ROBUSTNESS: person-mean, requires at least 4 of 5 domains
+egen n_dom = rownonmiss(b_secondary b_economic b_lifecourse b_social_total b_health_seeking)
+egen b_empowerment_mean = rowmean(b_secondary b_economic b_lifecourse ///
+                         b_social_total b_health_seeking) if n_dom >= 4
+label variable b_empowerment_mean "Empowerment, mean of available domains (>=4 of 5)"
 
 * (c) Sensitivity: no life course (incomplete), no religion item
 gen b_empowerment_alter = (b_secondary + b_economic + b_social_total + ///
@@ -449,58 +458,51 @@ label variable b_aligned_preferred "(Users) aligned and using preferred method"
 *==============================================================================
 * A9. PERCEIVED BEST FACILITY = FACILITY ACTUALLY VISITED
 *     s8_4facname1_j = facility j listed;  s8_6*_rankj = rank given to facility j
+*     1 = visited the facility she ranked #1
+*     0 = visited her #2/#3, or a facility she did not list
+*     . = not in sample, or no facility ranked #1
 *==============================================================================
- 
-* --- Clean up if re-running ---
-capture drop fp_sample n_listed current_match_* current_rank_* ///
-    current_fac_matches current_multiple current_fac_ranking b_perceived_fac_best
-	
-* --- Analysis sample: current users, facility type 1, identifiable facility in Kisumu ---
+capture drop fp_sample n_listed n_rank1 visited_top b_perceived_fac_best
+
+local r1 s8_6a_rank1
+local r2 s8_6b_rank2
+local r3 s8_6c_rank3
+
+* --- Sample: current users of a public facility in Kisumu ----------------------
+* [CHECK] exclusion codes: 4 digits (8888/9999) or 5 (88888/99999)?
 gen byte fp_sample = current_fp == 1 & current_fp_type == 1 & ///
                      !missing(current_fp_name) & ///
-                     !inlist(current_fp_name, 88888, 99999) //889 obs 
-					 
-sum s8_6a_rank1 s8_6b_rank2 s8_6c_rank3 if current_fp_type == 1	 // among 889 public users, 873 rated ranking 
+                     !inlist(current_fp_name, 8888, 9999)
 
-* Number of facilities she listed
 egen n_listed = rownonmiss(s8_4facname1_1 s8_4facname1_2 s8_4facname1_3)
 
-* --- Match visited facility to each listed facility ---
+* --- How many listed facilities were ranked #1 (should be exactly 1) -----------
+gen byte n_rank1 = 0
 forvalues j = 1/3 {
-    gen byte current_match_`j' = fp_sample == 1 & ///
-        !missing(s8_4facname1_`j') & ///
-        current_fp_name == s8_4facname1_`j'
+    replace n_rank1 = n_rank1 + (`r`j'' == 1 & !missing(s8_4facname1_`j'))
 }
 
-* --- Rank of each matching facility (Rank given to facility j) ---
-gen current_rank_1 = s8_6a_rank1 if current_match_1 == 1
-gen current_rank_2 = s8_6b_rank2 if current_match_2 == 1
-gen current_rank_3 = s8_6c_rank3 if current_match_3 == 1
+* --- Did she visit a facility she ranked #1? ----------------------------------
+gen byte visited_top = 0
+forvalues j = 1/3 {
+    replace visited_top = 1 if `r`j'' == 1 & ///
+                               !missing(s8_4facname1_`j') & ///
+                               current_fp_name == s8_4facname1_`j'
+}
 
-* --- Number of matches (more than 1 = same facility listed twice) ---
-egen current_fac_matches = rowtotal(current_match_1 current_match_2 current_match_3)
-gen byte current_multiple = (current_fac_matches > 1) if fp_sample == 1 //5 obs = multiple 1st ranked facilities 
+* --- Main variable: defined only if she identified a #1 facility --------------
+gen byte b_perceived_fac_best = visited_top if fp_sample == 1 & n_rank1 >= 1
 
-* --- Rank of the visited facility; if multiple matches, keep the best (lowest) rank ---
-egen current_fac_ranking = rowmin(current_rank_1 current_rank_2 current_rank_3)
-
-* --- Main variable ---
-* 1 = visited 1st-ranked; 0 = visited 2nd/3rd-ranked
-gen byte b_perceived_fac_best = (current_fac_ranking == 1) ///
-    if inlist(current_fac_ranking, 1, 2, 3)
-
-* 0 = visited a facility not in her list (only if she listed at least one)
-replace b_perceived_fac_best = 0 if fp_sample == 1 & n_listed > 0 & ///
-    current_fac_matches == 0
-
-label define perceived_best 0 "Not ranked first OR not listed in the ranking" ///
-                            1 "Ranked first", replace
+label define perceived_best 0 "Visited #2/#3 or unlisted facility" ///
+                            1 "Visited her #1-ranked facility", replace
 label values b_perceived_fac_best perceived_best
+label variable b_perceived_fac_best "Last FP visit was to her #1-ranked facility"
 
-* --- Checks ---
-tab b_perceived_fac_best, missing
-tab current_multiple, missing
-tab current_fac_ranking current_fac_matches if fp_sample == 1, missing
+* --- Checks --------------------------------------------------------------------
+tab b_perceived_fac_best if fp_sample, missing
+tab n_rank1 if fp_sample, missing            // >1 = tie at rank 1 -> inspect
+tab n_listed n_rank1 if fp_sample, missing   // who has no #1 and why
+list s8_4facname1_* `r1' `r2' `r3' current_fp_name if fp_sample & n_rank1 > 1
  
 ** make indicator for those who knew where to use, and who planned to use contraception, but ranked private facility as top 
 ** based on the code book, facility name 66666 is private facility
@@ -841,7 +843,7 @@ foreach v of local ready {
 *--- C6.6 Visit-level domain scores (share of items met) -----------------------
 * [FIX] "if n_ready > 0" was always true: opening time comes from the MC data,
 *       so the 2 no-audit facilities still had 1 item and got readiness = 0.
-*       Now readiness needs at least 7 of 13 items.
+*       Now readiness needs at dleast 7 of 13 items.
  
 * ---- 1. provider-level domain scores (share of items met) ----
 * how many audit readiness items each visit has
@@ -859,8 +861,10 @@ isid current_fp_name
 count                              // 136
 
 *--- C6.8 Composite: equal-weight mean of 5 domains ----------------------------
-gen quality = (q_ready + q_fp + q_mmi + q_resp + q_transp) / 5   // missing if any domain missing
-* or, to allow partial: egen quality = rowmean(q_ready q_fp q_mmi q_resp q_transp)
+local domains q_ready q_fp q_mmi q_resp q_transp
+egen n_domains = rownonmiss(`domains')
+egen quality = rowmean(`domains') if n_domains >= 4
+label variable quality "Facility quality: mean of available domains (>=4 of 5)"
 
 * 0-100 versions
 foreach v in q_ready q_fp q_mmi q_resp q_transp quality {
