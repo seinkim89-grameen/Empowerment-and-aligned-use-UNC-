@@ -5,7 +5,7 @@
             (1) aligned contraceptive use (primary), and (2) quality of care (secondary)
               PART 0. Setup             -> paths, packages, data, globals, programs
               PART A. Main models       -> current use and aligned use ~ empowerment (Table 2)
-              PART B. Effect modification -> empowerment x current use (exploratory)
+              PART B. Effect modification -> empowerment x current use (exploratory - MERGED WITH PART A)
               PART C. Dimensions        -> 5 empowerment dimensions in one model (Figure 1)
               PART D. Quality of care   -> MC quality (fractional logit) and perceived quality
               PART E. Descriptives      -> Table 1, item tables, supplementary figures
@@ -32,6 +32,20 @@ version 16
 clear all
 set more off
 set seed 53943394
+
+ssc install grstyle, replace
+ssc install palettes, replace
+ssc install colrspace, replace
+
+grstyle init
+grstyle set plain, horizontal grid    // clean base: no shading, light gridlines
+grstyle set color tableau             // palette (other options below)
+grstyle set color tableau, opacity(80): p#markfill   // slightly see-through markers
+grstyle set legend 6, nobox           // legend at the bottom, no box
+grstyle set symbol                    // a different marker shape for each series
+grstyle set lpattern                  // a different line pattern for each series
+grstyle set linewidth 0.6pt: plineplot
+grstyle set margin "3 3 3 3": graph
 
 *--- 0.1 Paths ----------------------------------------------------------------
 global root  "M:\개인자료\analysis_UNC"
@@ -63,7 +77,6 @@ save `fac_sc'
 restore
 
 merge m:1 facility_id using `fac_sc', keep(master match)
-br if _merge == 1
 keep if _merge == 3
 
 *--- 0.5 Variable lists -------------------------------------------------------
@@ -177,7 +190,7 @@ end
 
 
 /*------------------------------------------------------------------------------
-  PART A. MAIN MODELS: current use and aligned use ~ empowerment   (Table 2)
+  PART A. MAIN MODELS: current use and aligned use ~ empowerment   (Table 3)
 ------------------------------------------------------------------------------*/
 
 *--- A.1 Current contraceptive use, all women -----------------------------------
@@ -199,30 +212,41 @@ di "Primary model: N = " e(N) ", clusters = " e(N_clust) ", failed reps = " e(N_
 *--- A.3 Aligned use, current users ---------------------------------------------
 bootstrap, $bsopts: logit aligned_use $expo_mean $controls_model1 if current_fp == 1, or
 estimates store users_sumsocial
-di "Users: failed reps = " e(N_misreps)          // [CHECK] perfect prediction in some reps?
+di "Users: failed reps = " e(N_misreps)           
 
 *--- A.4 Aligned use, non-users -------------------------------------------------
 bootstrap, $bsopts: logit aligned_use $expo_mean $controls_model1 if current_fp == 0, or
 estimates store nonusers_sumsocial
-di "Non-users: failed reps = " e(N_misreps)      // [CHECK]
+di "Non-users: failed reps = " e(N_misreps)       
 
-*--- A.5 Table 2 ----------------------------------------------------------------
-* [FIX] column titles: "All" was the current-use model.
-esttab current_use full_sumsocial users_sumsocial nonusers_sumsocial ///
-    using "$dout/table2_aligned_results.rtf", replace ///
-    eform onecell ///
-    mtitle("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users") ///
-    cells("b(fmt(2) star) ci(fmt(2))") ///
-    star(* 0.10 ** 0.05 *** 0.01) ///
-    note("Odds ratios. Bootstrapped SEs (500 reps) clustered at facility level")
+*--- A.5 Pooled model with interaction ------------------------------------------
+bootstrap, $bsopts: logit aligned_use c.$expo_mean##i.current_fp $controls_model1 if current_fp < ., or
+estimates store full_sumsocial_interact
+
+*--- A.6 Table 3 (main result table): 5 models -----------------------------------
+* [MOVED] after B.1 so the interaction model exists
+
+local E $expo_mean
+esttab current_use full_sumsocial users_sumsocial nonusers_sumsocial full_sumsocial_interact ///
+    using "$dout/table2_aligned_results.csv", replace plain                    ///
+    eform nobaselevels noomitted                                               ///
+    cells(`"b(fmt(2) star) ci(fmt(2) par("(" "-" ")"))"')                      ///
+    wide nonumbers                                                             ///
+    mtitles("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users" "Aligned: interaction") ///
+    collabels("OR" "95% CI")                                                   ///
+    order(`E' 1.current_fp 1.current_fp#c.`E' c.`E'#1.current_fp)              ///
+    coeflabels(`E' "Empowerment score (0-1)"                                   ///
+               1.current_fp "Currently using FP"                               ///
+               1.current_fp#c.`E' "Empowerment x currently using"              ///
+               c.`E'#1.current_fp "Empowerment x currently using")             ///
+    star(* 0.10 ** 0.05 *** 0.01)                                              ///
+    stats(N, fmt(0) labels("N"))                                               ///
+    note("Odds ratios. Bootstrapped SEs (500 reps) clustered at facility level. Column 5: empowerment OR refers to non-users; interaction term is the ratio of ORs (users vs non-users).")
 
 /*------------------------------------------------------------------------------
   PART B. EFFECT MODIFICATION BY CURRENT USE   (exploratory)
   [NOTE] Not in Methods: add it as a test of effect modification, or move to supplement.
-------------------------------------------------------------------------------*/
-*--- B.1 Pooled model with interaction ------------------------------------------
-bootstrap, $bsopts: logit aligned_use c.$expo_mean##i.current_fp $controls_model1 if current_fp < ., or
-estimates store full_sumsocial_interact
+------------------------------------------------------------------------------
 
 *--- B.2 Predicted probabilities by use status ----------------------------------
 summarize $expo_mean if s_main                       // [CHECK] range for the at() grid
@@ -240,6 +264,7 @@ graph export "$dout/figS_interaction_margins.png", replace width(3000)
 * [FIX] these two are NOT equivalent (the old comment said so):
 margins, dydx($expo_mean) at(current_fp = (0 1))                  // probability scale
 lincom $expo_mean + 1.current_fp#c.$expo_mean, or                      // odds ratio among users
+*/
 
 /*------------------------------------------------------------------------------
   PART C. EMPOWERMENT DIMENSIONS IN ONE MODEL   (Figure 1)
@@ -293,33 +318,34 @@ gen byte s_q = e(sample)
 label variable s_q "Analytic sample, MC quality model"
 assert inrange(quality, 0, 1) if s_q          // fractional logit needs 0 <= y <= 1
 
-*--- D.2 Fractional logit, bootstrapped AME (Table 3) ---------------------------
-* [NOTE] Results reported as average marginal effects - state this in Methods.
+*--- D.2 Fractional logit, bootstrapped AMEs for all covariates (Table 3) -------
+capture program drop ame_frac_all
+program define ame_frac_all, eclass
+    fracreg logit `0'
+    margins, dydx(*) post
+end
+
 preserve
 keep if s_q
-bootstrap, $bsopts: ame_frac quality $expo_mean
-estimates store quality_ame
-local nclust_q = e(N_clust)
-
-* same model on the odds-ratio scale (optional, for comparison)
-bootstrap, $bsopts: fracreg logit quality $expo_mean $controls_model2
-estimates store quality_or
+bootstrap, $bsopts: ame_frac_all quality $expo_mean $controls_model2
+estimates store quality_ame_all
 restore
 
-esttab quality_ame using "$dout/table3_quality_ame_frac.rtf", replace ///
-    cells("b(fmt(3) star) ci(fmt(3))") star(* 0.10 ** 0.05 *** 0.01) label ///
-    title("Fractional logit: average marginal effect of empowerment on MC quality score") ///
-    note("AME = change in quality score (0-1) per 1-unit change in empowerment (0-1). Bootstrapped CIs, 500 reps, `nclust_q' facility clusters.")
- 
-*--- D.3 Perceived quality: visit to best-ranked facility -----------------------
-* [FIX] described in Methods but had no code.
-* [NOTE] sample = plans to use FP in next 12 months AND knows where to go; public only.
-local perc_outcome b_perceived_fac_best     // 1 = last visit to her #1-ranked facility
- 
-    bootstrap, $bsopts: logit `perc_outcome' $expo_mean $controls_model2 if s_q, or
-    estimates store perceived_q
-    esttab perceived_q using "$dout/table3b_perceived_quality.rtf", replace eform ///
-        cells("b(fmt(2) star) ci(fmt(2))") star(* 0.10 ** 0.05 *** 0.01) ///
+*--- D.3 Perceived quality  ---
+bootstrap, $bsopts: logit b_perceived_fac_best $expo_mean $controls_model2 if s_q, or
+estimates store perceived_q
+
+*--- export  ---
+esttab quality_ame_all perceived_q using "$dout/table3_quality.csv", replace plain ///
+    eform(0 1) label nobaselevels ///
+    cells(`"b(fmt(2) star) ci(fmt(2) par("(" "; " ")"))"') ///
+    wide nonumbers ///
+    mtitles("Quality score (AME)" "Visited best-ranked facility (OR)") ///
+    collabels("Estimate" "95% CI") ///
+    star(* 0.10 ** 0.05 *** 0.01) ///
+    stats(N N_clust, fmt(0 0) labels("N" "Facility clusters")) ///
+    title("Association between empowerment and quality of care") ///
+    note("Model 1: fractional logit, average marginal effects (change in quality score, 0-1). Model 2: logistic regression, odds ratios. Bootstrapped 95% CIs (500 reps) clustered at facility level.")
  
 *--- 1. Who are the 10, and which facilities? -------------------------------
 list unique_id facility_id subcounty current_fp_type ///
@@ -337,16 +363,100 @@ tab facility_id if $qsample & missing(quality), missing
 * [FIX] sample s_main (was aligned_use<.); exposure $expo (was b_empowerment).
 * [CHECK] qual_prov_mean vs b_quality: keep only the quality variable used in Part D;
 *         quality is defined only in s_q, so consider reporting it in a separate block.
+cap mkdir "$dout"
+
+* 1) Table 1
 table1 if s_main, ///
-    vars(LivingChildren_re contn %2.1f \ wealth_quintile cat %2.1f \ age_cat cat \ ///
+    vars(LivingChildren_re contn %4.1f \ wealth_quintile cat %4.1f \ age_cat cat \ ///
          CurrentlyMarried cat \ b_secondary bin \ b_employment bin \ b_paid_employment bin \ ///
          b_firstsex_age18above bin \ b_agecohab bin \ any_fpuse bin \ current_fp bin \ ///
-         distance_close bin \ aligned_use bin \ b_empowerment_social_sum contn %2.1f \ ///
-         b_quality contn %2.1f \ current_fp_type cat \ subcounty_id cat) ///
-    pdp(1) saving("$dout/table1.xlsx", replace)
-		
+         distance_close bin \ aligned_use bin \ b_empowerment_social_sum contn %4.2f \ ///
+         quality contn %4.2f \ current_fp_type cat \ subcounty cat) ///
+    mis saving("$dout/table1.xlsx", replace)
 
-*--- E.2 Table S1: empowerment items --------------------------------------------
+* 2) N per variables (within s_main, non-missingness Ns)  
+local vlist LivingChildren_re wealth_quintile age_cat CurrentlyMarried b_secondary ///
+    b_employment b_paid_employment b_firstsex_age18above b_agecohab any_fpuse ///
+    current_fp distance_close aligned_use b_empowerment_social_sum quality ///
+    current_fp_type subcounty
+
+tempname h
+tempfile ntab
+postfile `h' str32 variable str244 label N N_missing using `ntab', replace
+foreach v of local vlist {
+    quietly count if s_main & !missing(`v')
+    local n = r(N)
+    quietly count if s_main & missing(`v')
+    local m = r(N)
+    local lab : variable label `v'
+    post `h' ("`v'") (`"`lab'"') (`n') (`m')
+}
+postclose `h'
+
+preserve
+use `ntab', clear
+list, noobs sep(0)
+export excel using "$dout/table1.xlsx", sheet("N", replace) firstrow(variables)
+restore
+
+*--- E.3 Table S2: mystery-client quality items(facility level) ---------------------------------
+ 
+preserve
+use "$data\mc_visit_items.dta", clear      // 401 visits
+
+* quality items (32)  
+local d1 b_opening_ontime_fac un_s2_3a_oralpill un_s2_3b_progestin un_s2_3c_econtrac ///
+    un_s2_3d_mcondom un_s2_3e_fcondom un_s2_3f_injectables un_s2_3g_implant ///
+    un_s2_3h_iud un_s2_3i_sdm un_s2_3j_elec un_s2_3k_water un_s2_3l_roster
+local d2 modern_multiple_suggest b_measure_weight b_measure_bp b_ask_history ///
+    b_ask_prefer_methods b_assign_prefer_methods
+local d3 b_sideeffect b_switch b_handleside
+local d4 b_greet_respect b_repgoals b_question b_provquest b_secure_privacy b_noneof_disrespect
+local d5 b_publicprice b_no_informal_payment tot_counselingtime_75pct tot_wait_75pct
+
+local n1 "Facility readiness"
+local n2 "Clinical assessment"
+local n3 "Method Information Index"
+local n4 "Respectful care"
+local n5 "Transparency and waiting"
+
+local allitems `d1' `d2' `d3' `d4' `d5'
+
+* 1) save labels
+local j = 0
+foreach v of local allitems {
+    local ++j
+    local lab`j' : variable label `v'
+}
+
+* 2) change MC visits to facility-level 
+collapse (mean) `allitems', by(current_fp_name)
+count                                       // 136 facilities
+
+* 3) descriptives per facilities 
+tempname h
+tempfile s2
+postfile `h' str40 domain str32 varname str244 label ///
+    n mean sd min max using `s2', replace
+local j = 0
+foreach k of numlist 1/5 {
+    foreach v of local d`k' {
+        local ++j
+        quietly summarize `v'
+        post `h' ("`n`k''") ("`v'") (`"`lab`j''"') ///
+            (r(N)) (r(mean)) (r(sd)) (r(min)) (r(max))
+    }
+}
+postclose `h'
+
+* 4) print and save 
+use `s2', clear
+format mean sd min max %5.2f
+list domain varname n mean sd min max, noobs sepby(domain) abbreviate(20)
+export excel using "$dout/tableS2_mc_quality_items.csv", firstrow(variables) replace
+restore 
+ 
+*--- E.2 Table S4: empowerment items --------------------------------------------
 * [FIX] sample s_main (was current_fp<.).
 * [NOTE] Methods say "Table 1 presented the full list of empowerment indicators" - this
 *        list is a supplementary table; fix the reference.
@@ -356,7 +466,7 @@ foreach s in n mean sd min max {
     gen `s' = .
 }
 local vars b_secondary b_firstsex_age18above b_agecohab b_employment b_paid_employment ///
-    s12_23womgrp_re s12_24help_re s12_25improve_re                                 /// social participation
+    s12_23womgrp  s12_24help s12_25improve                                 /// social participation
     b_s12_9family_re b_s12_10want_re b_s12_11hhduties_re                           /// mobility
     b_s12_12express_re b_s12_13notagree_re b_s12_14most_re b_s12_15fairly_re b_s12_16consider_re /// expression
     b_s12_19wellbeing_re b_s12_20treated_re b_s12_21obtain_re b_s12_22health_re    /// collective efficacy
@@ -374,52 +484,68 @@ foreach v of local vars {
 }
 keep if varname != ""
 keep varname n mean sd min max
-export excel using "$dout/tableS1_empowerment_items.xlsx", firstrow(variables) replace
+export excel using "$dout/tableS4_empowerment_items.csv", firstrow(variables) replace
 restore
 
-*--- E.3 Table S2: mystery-client quality items ---------------------------------
-* [FIX] previously summarised on the WOMAN file with no -if-: each facility counted once
-*       per sampled woman (4-22 times), so n / mean / SD were wrong.
-* [NOTE] Preferred: run this block on the MC VISIT-level file (n = 401 visits).
-*        Fallback here: one row per facility.
-* [NOTE] 32 items = readiness 13, clinical 6, MII 3, respectful 6, transparency/waiting 4.
+*--- E.3 Supplementary Figure 1: distributions of empowerment and quality --------
 
-capture drop ftag
-egen byte ftag = tag(facility_id) if !missing(b_quality)
-preserve
-gen varname = ""
-foreach s in n mean sd min max {
-    gen `s' = .
-}
-local vars b_opening_ontime un_s2_3a_oralpill un_s2_3b_progestin un_s2_3c_econtrac ///
-    un_s2_3d_mcondom un_s2_3e_fcondom un_s2_3f_injectables un_s2_3g_implant ///
-    un_s2_3h_iud un_s2_3i_sdm un_s2_3j_elec un_s2_3k_water un_s2_3l_roster ///
-    modern_multiple_suggest b_measure_weight b_measure_bp b_ask_history ///
-    b_ask_prefer_methods b_assign_prefer_methods b_sideeffect b_switch ///
-    b_handleside b_greet_respect b_repgoals b_question b_provquest ///
-    b_secure_privacy b_noneof_disrespect b_publicprice b_no_informal_payment ///
-    tot_counselingtime_75pct tot_wait_75pct
-local i = 1
-foreach v of local vars {
-    quietly summarize `v' if ftag
-    replace varname = "`v'" in `i'
-    replace n    = r(N)    in `i'
-    replace mean = r(mean) in `i'
-    replace sd   = r(sd)   in `i'
-    replace min  = r(min)  in `i'
-    replace max  = r(max)  in `i'
-    local ++i
-}
-keep if varname != ""
-keep varname n mean sd min max
-export excel using "$dout/tableS2_mc_quality_items.xlsx", firstrow(variables) replace
-restore
+* [NOTE] each histogram restricted to its analytic sample. quality histogram is weighted by women; add "& ftag" for the facility distribution.
 
+*--- (A) Empowerment ---
+summarize $expo_mean if s_main, meanonly
+local m1 = r(mean)
+local m1s : display %4.2f `m1'
+
+tempvar h x
+twoway__histogram_gen $expo_mean if s_main, percent gen(`h' `x')
+summarize `h', meanonly
+local y1 = r(max) * 1.2
+drop `h' `x'
+
+histogram $expo_mean if s_main, percent ///
+    fcolor(maroon%80) lcolor(maroon%50) lwidth(thin) title("") ///
+    xline(`m1', lcolor(black) lpattern(dash) lwidth(medthin)) ///
+    text(`y1' `m1' " Mean = `m1s'", place(e) size(vsmall) color(black)) ///
+    xtitle("Empowerment score", size(small)) ytitle("Percent (%)", size(small)) ///
+    xlabel(, labsize(vsmall)) ylabel(, labsize(vsmall)) ///
+    subtitle("(A) Distribution of empowerment score", size(vsmall) position(11)) ///
+    graphregion(fcolor(white) lcolor(white) ifcolor(white) ilcolor(white)) ///
+    plotregion(fcolor(white) lcolor(white)) scheme(s1mono) ///
+    saving("$dout/hist_empowerment.gph", replace)
+
+*--- (B) Quality ---
+summarize quality if s_q, meanonly
+local m2 = r(mean)
+local m2s : display %4.2f `m2'
+
+tempvar h x
+twoway__histogram_gen quality if s_q, percent gen(`h' `x')
+summarize `h', meanonly
+local y2 = r(max) * 1.2
+drop `h' `x'
+
+histogram quality if s_q, percent ///
+    fcolor(navy%80) lcolor(navy%50) lwidth(thin) title("") ///
+    xline(`m2', lcolor(black) lpattern(dash) lwidth(medthin)) ///
+    text(`y2' `m2' " Mean = `m2s'", place(e) size(vsmall) color(black)) ///
+    xtitle("Quality score", size(small)) ytitle("Percent (%)", size(small)) ///
+    xlabel(, labsize(vsmall)) ylabel(, labsize(vsmall)) ///
+    subtitle("(B) Distribution of quality score", size(vsmall) position(11)) ///
+    graphregion(fcolor(white) lcolor(white) ifcolor(white) ilcolor(white)) ///
+    plotregion(fcolor(white) lcolor(white)) scheme(s1mono) ///
+    saving("$dout/hist_quality.gph", replace)
+
+*--- Combine ---
+graph combine "$dout/hist_empowerment.gph" "$dout/hist_quality.gph", ///
+    rows(2) cols(1) scale(0.9) xsize(6) ysize(8) name(hist_combined, replace) ///
+    graphregion(fcolor(white) lcolor(white) ifcolor(white) ilcolor(white))
+
+graph save hist_combined "$dout/figS1_hist_combined.gph", replace
+
+graph export "$dout/figS1_hist_combined.png", replace width(3200)
 					
-*--- E.4 Supplementary Figure 1: empowerment by facility type / level -----------
-* [FIX] exposure $expo (was b_empowerment); n computed (was hard-coded 1,315 / 879);
-*       -graph hbar- instead of -graph bar, horizontal-; dangling "///" removed.
-			
+*--- E.4 Supplementary Figure 3: empowerment by facility type / level -----------
+  			
 local GSZ  xsize(6) ysize(4.0)
 local MARG graphregion(margin(15 15 15 15)) plotregion(margin(5 5 5 5))
 
@@ -433,103 +559,129 @@ local nB = strtrim("`nB'")
 graph hbar (mean) $expo_mean if current_fp == 1, over(current_fp_type) ///
     ytitle("Average empowerment score") bar(1, fcolor(navy) lcolor(navy)) ///
     legend(off) name(g_bytype, replace) ///
-    title("A. Facility type among FP users (n=`nA')", size(medium)) `GSZ' `MARG'
+    title("A. Facility type among FP users (n=`nA')", size(medium)) ///
+    note("Note: Of the 1,315 FP users, 19 could not identify the name of the public facility they ever visited.", ///
+         size(vsmall) span) ///
+    `GSZ' `MARG'
 
 graph hbar (mean) $expo_mean if $qsample, over(facility_type) ///
     ytitle("Average empowerment score") bar(1, fcolor(cranberry) lcolor(cranberry)) ///
     legend(off) name(g_byfacility, replace) ///
     title("B. Facility level among current users of public facilities (n=`nB')", size(medium)) `GSZ' `MARG'
 
-graph combine g_bytype g_byfacility, row(2) imargin(0 0 5 0) iscale(1)
-graph export "$dout/figS1_empowerment_by_facility.png", replace width(3000)
+graph combine g_bytype g_byfacility, row(2) imargin(0 0 5 0) iscale(0.85)  
+graph save FS4_bar_combined "$dout/figS3_hist_combined.gph", replace
+graph export "$dout/figS3_hist_combined.png", replace width(3000)
 					
-*supplementary figure 2 -- among current users* 	
-export delimited using "$draw/empowerment_analysis_supp2.csv", replace
+*supplementary figure S5 -- among current users* 	
+export delimited using "$draw/empowerment_analysis_supp5.csv", replace
 ** export dataset in R and graphing in R ** 
  
-
-*--- E.6 Supplementary Figure 3: distributions of empowerment and quality --------
-* [FIX] each histogram restricted to its analytic sample.
-* [NOTE] quality histogram is weighted by women; add "& ftag" for the facility distribution.
-histogram $expo if s_main, percent ///
-    fcolor(maroon%80) lcolor(maroon%50) lwidth(thin) title("") ///
-    xtitle("Empowerment score", size(small)) ytitle("Percent (%)", size(small)) ///
-    xlabel(, labsize(vsmall)) ylabel(, labsize(vsmall)) ///
-    subtitle("(A) Distribution of empowerment score", size(vsmall) position(11)) ///
-    graphregion(fcolor(white) lcolor(white) ifcolor(white) ilcolor(white)) ///
-    plotregion(fcolor(white) lcolor(white)) scheme(s1mono) ///
-    saving("$dout/hist_empowerment.gph", replace)
-
-histogram b_quality if s_q, percent ///
-    fcolor(navy%80) lcolor(navy%50) lwidth(thin) title("") ///
-    xtitle("Quality score", size(small)) ytitle("Percent (%)", size(small)) ///
-    xlabel(, labsize(vsmall)) ylabel(, labsize(vsmall)) ///
-    subtitle("(B) Distribution of quality score", size(vsmall) position(11)) ///
-    graphregion(fcolor(white) lcolor(white) ifcolor(white) ilcolor(white)) ///
-    plotregion(fcolor(white) lcolor(white)) scheme(s1mono) ///
-    saving("$dout/hist_quality.gph", replace)
-
-graph combine "$dout/hist_empowerment.gph" "$dout/hist_quality.gph", ///
-    rows(2) cols(1) scale(0.9) xsize(6) ysize(8) name(hist_combined, replace) ///
-    graphregion(fcolor(white) lcolor(white) ifcolor(white) ilcolor(white))
-graph export "$dout/figS3_hist_combined.png", replace width(3200)
-
-
 /*------------------------------------------------------------------------------
   PART F. SENSITIVITY ANALYSES
 ------------------------------------------------------------------------------*/
 
-*--- F.1 Empowerment quartiles ----------------------------------------------------
-* [FIX] variable was named emp_quintile but xtile made quartiles; built on s_main;
-*       trend test now stored and exported.
-capture drop emp_quartile
-xtile emp_quartile = $expo if s_main, nquantiles(4)
-label variable emp_quartile "Empowerment quartile"
-tabstat $expo, by(emp_quartile) stats(min max mean n)   // [CHECK] ties -> unequal groups?
+*--- F.1 Empowerment quartiles (Table S5) ----------------------------------------------------
 
-bootstrap, $bsopts: logit current_fp  ib1.emp_quartile $controls_model1 if current_fp < ., or
-estimates store emp_q_curfp
-bootstrap, $bsopts: logit aligned_use ib1.emp_quartile $controls_model1 if current_fp < ., or
-estimates store emp_q_al
-bootstrap, $bsopts: logit aligned_use ib1.emp_quartile $controls_model1 if current_fp == 1, or
-estimates store emp_q_al_user
-bootstrap, $bsopts: logit aligned_use ib1.emp_quartile $controls_model1 if current_fp == 0, or
-estimates store emp_q_al_nonuser
-bootstrap, $bsopts: logit aligned_use c.emp_quartile   $controls_model1 if current_fp < ., or
-estimates store emp_q_trend                                 // linear trend across quartiles
+capture drop emp_q4
+xtile emp_q4 = $expo_mean if current_fp < . & !missing(aligned_use), nquantiles(4)
+label define q_lbl 1 "Q1 (lowest)" 2 "Q2" 3 "Q3" 4 "Q4 (highest)", replace
+label values emp_q4 q_lbl
+label variable emp_q4 "Empowerment quartile (emp_mean)"
 
-esttab emp_q_curfp emp_q_al emp_q_al_user emp_q_al_nonuser emp_q_trend ///
-    using "$dout/tableS3_quartile_results.rtf", replace ///
-    eform onecell ///
-    mtitle("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users" "Trend (all)") ///
-    cells("b(fmt(2) star) ci(fmt(2))") star(* 0.10 ** 0.05 *** 0.01) ///
-    note("Odds ratios; reference = lowest quartile. Bootstrapped SEs clustered at facility level")
+global emp_quartile emp_q4
 
+ssc install estout, replace     // once
+
+*--- (1) Full sample, no interaction ------------------------------------------
+bootstrap, $bsopts: logit aligned_use i.$emp_quartile $controls_model1 if current_fp < .
+estadd local ctrl "Yes"
+estimates store m1
+
+*--- (2) Not currently using FP ------------------------------------------------
+bootstrap, $bsopts: logit aligned_use i.$emp_quartile $controls_model1 if current_fp == 0
+estadd local ctrl "Yes"
+estimates store m2
+
+*--- (3) Currently using FP ----------------------------------------------------
+bootstrap, $bsopts: logit aligned_use i.$emp_quartile $controls_model1 if current_fp == 1
+estadd local ctrl "Yes"
+estimates store m3
+
+*--- (4) Pooled with interaction ----------------------------------------------
+bootstrap, $bsopts: logit aligned_use i.$emp_quartile##i.current_fp $controls_model1 if current_fp < .
+testparm i.$emp_quartile#i.current_fp
+estadd scalar p_int = r(p)
+estadd local ctrl "Yes"
+estimates store m4
+
+*--- One table ------------------------------------------------------------------
+
+local Q $emp_quartile
+local TABOPTS eform nobaselevels noomitted nonumbers eqlabels(none) collabels(none) ///
+    cells(b(fmt(2) star) ci(fmt(2) par("[" " - " "]")))                        ///
+    mtitles("Full sample" "Not using FP" "Using FP" "Interaction")             ///
+    keep(2.`Q' 3.`Q' 4.`Q' 1.current_fp 2.`Q'#1.current_fp 3.`Q'#1.current_fp 4.`Q'#1.current_fp) ///
+    order(2.`Q' 3.`Q' 4.`Q' 1.current_fp 2.`Q'#1.current_fp 3.`Q'#1.current_fp 4.`Q'#1.current_fp) ///
+    coeflabels(2.`Q' "Q2 (vs Q1)" 3.`Q' "Q3 (vs Q1)" 4.`Q' "Q4 (vs Q1)"        ///
+               1.current_fp "Currently using FP"                               ///
+               2.`Q'#1.current_fp "Q2 x currently using"                       ///
+               3.`Q'#1.current_fp "Q3 x currently using"                       ///
+               4.`Q'#1.current_fp "Q4 x currently using")                      ///
+    stats(ctrl p_int N, labels("Controls" "Joint test of interaction (p)" "Observations") ///
+          fmt(%s %9.3f %9.0f))                                                 ///
+    star(* 0.05 ** 0.01 *** 0.001)                                             ///
+    note("Odds ratios with 95% bootstrap CIs in brackets. Reference: Q1 (lowest empowerment). * p<0.05; ** p<0.01; *** p<0.001") ///
+    nolegend
+
+esttab m1 m2 m3 m4, `TABOPTS'
+esttab m1 m2 m3 m4 using "$dout/tableS_effectmod.csv", `TABOPTS' replace
+
+*------------------------------------------------------------------------------
 *--- F.2 Alternative quality measure (person-centred FP; Sudhinaraset et al. 2018) -
 * [FIX] exposure $expo (was b_empowerment); same fractional-logit AME as D.2 (was glm ORs),
 *       so the two quality results are directly comparable; cluster count computed
 *       (was hard-coded "137", but MC data cover 136 facilities).
-quietly fracreg logit b_total_score_equalwgt $expo $controls_model2 if $qsample
-capture drop s_altq
-gen byte s_altq = e(sample)
-assert inrange(b_total_score_equalwgt, 0, 1) if s_altq
+capture program drop ame_frac_all
+program define ame_frac_all, eclass
+    fracreg logit `0'
+    margins, dydx(*) post
+end
 
 preserve
 keep if s_altq
-bootstrap, $bsopts: ame_frac b_total_score_equalwgt $expo
-estimates store alterquality_ame
+bootstrap, $bsopts: ame_frac_all b_total_score_equalwgt $expo_mean $controls_model2
+estimates store alterquality_ame_all
 local nclust_alt = e(N_clust)
 restore
 
-esttab quality_ame alterquality_ame using "$dout/tableS4_quality_alternative.rtf", replace ///
-    mtitles("MC quality (main)" "Person-centred quality") ///
-    cells("b(fmt(3) star) ci(fmt(3))") star(* 0.10 ** 0.05 *** 0.01) ///
-    note("Average marginal effects from fractional logit models (outcomes scaled 0-1)." ///
-         "Bootstrapped CIs (500 reps) clustered at facility level: `nclust_q' (main) and `nclust_alt' (alternative) clusters." ///
-         "* p<0.10, ** p<0.05, *** p<0.01")
+esttab alterquality_ame_all using "$dout/tableS8_quality_alternative.csv", replace plain ///
+    nobaselevels noomitted wide nonumbers                                      ///
+    mtitles("Person-centred quality")                                          ///
+    cells(`"b(fmt(2) star) ci(fmt(2) par("" " to " ""))"')                     ///
+    collabels("AME" "95% CI")                                                  ///
+    order(b_empowerment_mean LivingChildren_re *.wealth_quintile age          ///
+          1.CurrentlyMarried *.subcounty 1.distance_close)                    ///
+    coeflabels(b_empowerment_mean "Empowerment (b)"                            ///
+               LivingChildren_re  "Number of living children"                  ///
+               2.wealth_quintile  "  Poorer"                                   ///
+               3.wealth_quintile  "  Middle"                                   ///
+               4.wealth_quintile  "  Richer"                                   ///
+               5.wealth_quintile  "  Richest"                                  ///
+               age                "Age"                                        ///
+               1.CurrentlyMarried "Currently married (ref. single)"            ///
+               2.subcounty "  2" 3.subcounty "  3" 4.subcounty "  4"           ///
+               5.subcounty "  5" 6.subcounty "  6" 7.subcounty "  7"           ///
+               1.distance_close   "Reported facility proximity (d)")           ///
+    refcat(2.wealth_quintile "Household wealth quintile (c) (ref. poorest)"    ///
+           2.subcounty       "Sub-county (ref. sub-county 1)", nolabel)        ///
+    star(* 0.10 ** 0.05 *** 0.01)                                              ///
+    stats(N, fmt(0) labels("Observations"))                                    ///
+    note("Average marginal effects from fractional logit model (outcome scaled 0-1)." ///
+         "Bootstrapped 95% CIs (500 reps) clustered at facility level (`nclust_alt' clusters)." ///
+         "* p<0.10; ** p<0.05; *** p<0.01")
 
 * item table for the person-centred scale
-* [FIX] sample s_altq (was current_fp<. & current_fp_type==1, which included non-users).
 preserve
 gen varname = ""
 foreach s in n mean sd min max {
@@ -538,7 +690,7 @@ foreach s in n mean sd min max {
 local vars q_elec q_water q_enough q_confiden q_hygiene q_safety q_timespent ///
     q_intro q_byname q_respect q_friendly q_care q_feeling q_questions q_attention ///
     q_bestcare q_trust q_decision q_language ///
-    b_total_score_20 b_autonomy_score b_climate_score b_total_score_equalwgt
+    b_autonomy_score b_climate_score b_total_score_equalwgt
 local i = 1
 foreach v of local vars {
     quietly summarize `v' if s_altq
@@ -552,7 +704,7 @@ foreach v of local vars {
 }
 keep if varname != ""
 keep varname n mean sd min max
-export excel using "$dout/tableS5_pcfp_items.xlsx", firstrow(variables) replace
+export delimited using "$dout/tableS7_pcfp_items.csv", replace
 restore
 
 *--- F.3 Alternative empowerment index (no lifecourse, no religion item) ----------
@@ -565,9 +717,9 @@ restore
 
 *--- F.3.0 Check the alternative index -------------------------------------------
 * [CHECK] range, missing, and how closely it tracks the main index
-summarize $expo $expo_alter if s_main
+summarize $expo_mean $expo_alter if s_main
 count if s_main & missing($expo_alter)           // should be 0; if not, N will differ
-correlate $expo $expo_alter if s_main
+correlate $expo_mean $expo_alter if s_main
 
 * [CHECK] confirm the construction (4 dimensions, health seeking with 2 items)
 *         Uncomment and edit the item names if you want to rebuild/verify it:
@@ -594,17 +746,18 @@ bootstrap, $bsopts: logit aligned_use $expo_alter $controls_model1 if s_main & c
 estimates store nonusers_alt
 di "Non-users (alt): failed reps = " e(N_misreps)    // [CHECK]
 
-*--- F.3.5 Table S6: alternative index ------------------------------------------
+*--- F.3.5 Table S6: alternative index ---
 esttab current_use_alt full_alt users_alt nonusers_alt ///
-    using "$dout/tableS6_alt_empowerment.rtf", replace ///
-    eform onecell ///
-    mtitle("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users") ///
-    cells("b(fmt(2) star) ci(fmt(2))") ///
+    using "$dout/tableS6_alt_empowerment.csv", replace plain ///
+    eform nobaselevels ///
+    cells(`"b(fmt(2) star) ci(fmt(2) par("(" "-" ")"))"') ///
+    wide nonumbers mtitles("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users") ///
+    collabels("OR" "95% CI") ///
     star(* 0.10 ** 0.05 *** 0.01) ///
-    note("Odds ratios. Bootstrapped SEs (500 reps) clustered at facility level." ///
-         "Alternative empowerment index excludes the lifecourse dimension and the religion item.")
+    stats(N, fmt(0) labels("N")) ///
+    note("Odds ratios. Bootstrapped SEs (500 reps) clustered at facility level. Alternative empowerment index excludes the life course dimension and the religion item.")
 
-*--- F.3.6 Interaction with current use (mirrors Part B) ---------------------------
+*--- F.3.6 Interaction with current use (mirrors Part A) ---------------------------
 bootstrap, $bsopts: logit aligned_use c.$expo_alter##i.current_fp $controls_model1 if s_main, or
 estimates store full_interact_alt
 
@@ -642,7 +795,7 @@ esttab current_use current_use_alt full_sumsocial full_alt ///
     star(* 0.10 ** 0.05 *** 0.01) ///
     note("Odds ratios for empowerment. Same sample and covariates in each pair; only the index differs.")
 
-*--- F.4 Eight sub-dimensions (social split into 4) ------------------------------
+*--- F.4 Figure S2 Eight sub-dimensions, (social split into 4) ------------------------------
 * [NOTE] Not in Methods - add one sentence, or drop.
 set seed 12345
 bootstrap, $bsopts nodots: logit current_fp  $all_dims $controls_model1 if current_fp < ., or
@@ -674,8 +827,8 @@ graph combine ///
     "$dout/g3_aligned_user.gph" "$dout/g4_aligned_nonuser.gph", ///
     rows(2) cols(2) graphregion(fcolor(white) lcolor(white)) ///
     imargin(tiny) xsize(10) ysize(8) scale(0.95)
-graph save   "$dout/figS4_decomp_8dims.gph", replace
-graph export "$dout/figS4_decomp_8dims.png", replace width(3000)
+graph save   "$dout/figS2_decomp_8dims.gph", replace
+graph export "$dout/figS2_decomp_8dims.png", replace width(3000)
 
 /*==============================================================================
   END OF FILE
