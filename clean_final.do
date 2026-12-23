@@ -334,10 +334,17 @@ egen b_empowerment_mean = rowmean(b_secondary b_economic b_lifecourse ///
                          b_social_total b_health_seeking) if n_dom >= 4
 label variable b_empowerment_mean "Empowerment, mean of available domains (>=4 of 5)"
 
+egen b_empowerment_sd = std(b_empowerment_mean)
+label variable b_empowerment_sd "Empowerment (standardized, per 1 SD)"
+
 * (c) Sensitivity: no life course (incomplete), no religion item
 gen b_empowerment_alter = (b_secondary + b_economic + b_social_total + ///
                            b_health_seeking_withoutreligion) / 4
 label variable b_empowerment_alter "Empowerment, sensitivity (no life course/religion)"
+
+egen b_empowerment_alter_sd = std(b_empowerment_alter)
+label variable b_empowerment_alter_sd "Alternative empowerment (standardized, per 1 SD)"
+
 
 count if !missing(b_empowerment_social_sum)
 count if !missing(b_empowerment_alter)

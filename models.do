@@ -33,7 +33,7 @@ clear all
 set more off
 set seed 53943394
 
-ssc install grstyle, replace
+/*ssc install grstyle, replace
 ssc install palettes, replace
 ssc install colrspace, replace
 
@@ -46,6 +46,7 @@ grstyle set symbol                    // a different marker shape for each serie
 grstyle set lpattern                  // a different line pattern for each series
 grstyle set linewidth 0.6pt: plineplot
 grstyle set margin "3 3 3 3": graph
+*/
 
 *--- 0.1 Paths ----------------------------------------------------------------
 global root  "M:\개인자료\analysis_UNC"
@@ -87,6 +88,9 @@ keep if _merge == 3
 global expo      b_empowerment_social_sum
 global expo_alter b_empowerment_alter
 global expo_mean b_empowerment_mean
+global expo_std b_empowerment_sd
+global expo_alter_std b_empowerment_alter_sd
+
 global all_dims5 b_secondary b_economic b_lifecourse b_social_total b_health_seeking
 global all_dims  b_secondary b_economic b_lifecourse b_social_mobility b_social_expression ///
                  b_social_collectivity b_social_action b_health_seeking
@@ -242,29 +246,53 @@ esttab current_use full_sumsocial users_sumsocial nonusers_sumsocial full_sumsoc
     star(* 0.10 ** 0.05 *** 0.01)                                              ///
     stats(N, fmt(0) labels("N"))                                               ///
     note("Odds ratios. Bootstrapped SEs (500 reps) clustered at facility level. Column 5: empowerment OR refers to non-users; interaction term is the ratio of ORs (users vs non-users).")
+ 
+*--- A.1 Current contraceptive use, all women -----------------------------------
+* [PR] modified Poisson (log link); bootstrap SEs replace robust variance
+bootstrap, $bsopts: poisson current_fp $expo_mean $controls_model1 if current_fp < ., irr
+estimates store current_use
 
-/*------------------------------------------------------------------------------
-  PART B. EFFECT MODIFICATION BY CURRENT USE   (exploratory)
-  [NOTE] Not in Methods: add it as a test of effect modification, or move to supplement.
-------------------------------------------------------------------------------
+*--- A.2 Aligned use, all women (PRIMARY MODEL) ---------------------------------
+bootstrap, $bsopts: poisson aligned_use $expo_mean $controls_model1 if current_fp < ., irr
+estimates store full_sumsocial
 
-*--- B.2 Predicted probabilities by use status ----------------------------------
-summarize $expo_mean if s_main                       // [CHECK] range for the at() grid
+* analytic-sample flag used by every descriptive table and figure
+capture drop s_main
+gen byte s_main = e(sample)
+label variable s_main "Analytic sample, aligned-use model"
+di "Primary model: N = " e(N) ", clusters = " e(N_clust) ", failed reps = " e(N_misreps)
 
-* [FIX] -margins r.current_fp- gave ONE contrast line, but the legend labelled two lines.
-capture label define cfp_lbl 0 "Not currently using FP" 1 "Currently using FP"
-label values current_fp cfp_lbl                 // marginsplot builds the legend from these
-margins current_fp, at($expo_mean = (0(.01)1))
-marginsplot, ///
-    title("Predicted probability of aligned use") ///
-    xtitle("Empowerment score (0-1)") ytitle("Pr(aligned use)")
-graph export "$dout/figS_interaction_margins.png", replace width(3000)
+*--- A.3 Aligned use, current users ---------------------------------------------
+bootstrap, $bsopts: poisson aligned_use $expo_mean $controls_model1 if current_fp == 1, irr
+estimates store users_sumsocial
+di "Users: failed reps = " e(N_misreps)
 
-*--- B.3 Slopes ------------------------------------------------------------------
-* [FIX] these two are NOT equivalent (the old comment said so):
-margins, dydx($expo_mean) at(current_fp = (0 1))                  // probability scale
-lincom $expo_mean + 1.current_fp#c.$expo_mean, or                      // odds ratio among users
-*/
+*--- A.4 Aligned use, non-users -------------------------------------------------
+bootstrap, $bsopts: poisson aligned_use $expo_mean $controls_model1 if current_fp == 0, irr
+estimates store nonusers_sumsocial
+di "Non-users: failed reps = " e(N_misreps)
+
+*--- A.5 Pooled model with interaction ------------------------------------------
+bootstrap, $bsopts: poisson aligned_use c.$expo_mean##i.current_fp $controls_model1 if current_fp < ., irr
+estimates store full_sumsocial_interact
+
+*--- A.6 Table 3 (main result table): 5 models -----------------------------------
+local E $expo_mean
+esttab current_use full_sumsocial users_sumsocial nonusers_sumsocial full_sumsocial_interact ///
+    using "$dout/table2_aligned_results.csv", replace plain                    ///
+    eform nobaselevels noomitted                                               ///
+    cells(`"b(fmt(2) star) ci(fmt(2) par("(" "-" ")"))"')                      ///
+    wide nonumbers                                                             ///
+    mtitles("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users" "Aligned: interaction") ///
+    collabels("aPR" "95% CI")                                                  ///
+    order(`E' 1.current_fp 1.current_fp#c.`E' c.`E'#1.current_fp)              ///
+    coeflabels(`E' "Empowerment score (0-1)"                                   ///
+               1.current_fp "Currently using FP"                               ///
+               1.current_fp#c.`E' "Empowerment x currently using"              ///
+               c.`E'#1.current_fp "Empowerment x currently using")             ///
+    star(* 0.10 ** 0.05 *** 0.01)                                              ///
+    stats(N, fmt(0) labels("N"))                                               ///
+    note("Adjusted prevalence ratios from modified Poisson regression (log link). Bootstrapped SEs (500 reps) clustered at facility level. Column 5: empowerment aPR refers to non-users; interaction term is the ratio of aPRs (users vs non-users).")
 
 /*------------------------------------------------------------------------------
   PART C. EMPOWERMENT DIMENSIONS IN ONE MODEL   (Figure 1)
@@ -288,6 +316,7 @@ set seed 12345
 bootstrap, $bsopts nodots: logit aligned_use $all_dims5 $controls_model1 if current_fp == 0, or
 estimates store dec5_al_nonuser
 
+
 *--- C.2 Panels -----------------------------------------------------------------
 make_or_plot, model(dec5_curfp)      vars($all_dims5) color(ebblue)  ///
     title("(A) Current FP use — all women")      save("$dout/g1_curfpMain.gph")
@@ -307,6 +336,142 @@ graph combine ///
 graph save   "$dout/fig1_decomp_4models.gph", replace
 graph export "$dout/fig1_decomp_4models.png", replace width(3000)
 
+
+/*------------------------------------------------------------------------------
+  PART C. EMPOWERMENT DIMENSIONS IN ONE MODEL   (Figure 1)
+  [NOTE] Modified Poisson (log link, bootstrap SEs) -> prevalence ratios (PR)
+         Composite replaced by its 5 dimensions, same covariates as Part A.
+------------------------------------------------------------------------------*/
+
+*--- C.0 make new function for graph --------------------------------------------------------- 
+
+capture program drop make_pr_plot
+ program define make_pr_plot
+    syntax, MODEL(name) VARS(string) TITLE(string) SAVE(string) COLOR(string) ///
+        [MLABSIZE(string) XRANGE(string) XLABEL(string) XTITLE(string)]
+    if "`mlabsize'" == "" local mlabsize "*0.8"
+
+    quietly estimates restore `model'
+    local z = invnormal(0.975)
+
+    preserve
+    tempfile plotdata
+    tempname H
+    postfile `H' str40 varname str80 varlbl double y double or double lb double ub double p str40 label ///
+        using `plotdata', replace
+
+    local nv : word count `vars'
+    local y = `nv'
+    local ylabels
+
+    foreach v of local vars {
+        local b    = _b[`v']
+        local se   = _se[`v']
+        local or_v = exp(`b')
+        local lb_v = exp(`b' - `z'*`se')
+        local ub_v = exp(`b' + `z'*`se')
+        local pval = 2*normal(-abs(`b'/`se'))
+
+        local or_fmt : display %4.2f `or_v'
+        local lb_fmt : display %4.2f `lb_v'
+        local ub_fmt : display %4.2f `ub_v'
+
+             if `pval' < 0.01  local star "***"
+        else if `pval' < 0.05  local star "**"
+        else if `pval' < 0.10  local star "*"
+        else                   local star ""
+        local txt = "`or_fmt' [`lb_fmt', `ub_fmt']`star'"
+
+        local orig_lbl "`v'"
+        if "`v'" == "b_secondary"            local orig_lbl "Secondary education"
+        if "`v'" == "b_economic"             local orig_lbl "Employment"
+        if "`v'" == "b_lifecourse"           local orig_lbl "Lifecourse"
+        if "`v'" == "b_health_seeking"       local orig_lbl "Health seeking"
+        if "`v'" == "b_social_mobility"      local orig_lbl "Social mobility"
+        if "`v'" == "b_social_expression"    local orig_lbl "Social expression"
+        if "`v'" == "b_social_collectivity"  local orig_lbl "Social collectivity"
+        if "`v'" == "b_social_action"        local orig_lbl "Social action"
+        if "`v'" == "b_social_total"         local orig_lbl `""Social (mobility/expression/" "collectivity/action)""'
+        local ylabels `"`ylabels' `y' `"`orig_lbl'"'"'
+
+        post `H' ("`v'") (`"`orig_lbl'"') (`y') (`or_v') (`lb_v') (`ub_v') (`pval') (`"`txt'"')
+        local y = `y' - 1
+    }
+    postclose `H'
+    use `plotdata', clear
+
+    * --- automatic range from this model's CIs if none supplied ---
+    if "`xrange'" == "" {
+        quietly summarize lb
+        local lo = max(0, floor(r(min)*4)/4 - 0.25)
+        quietly summarize ub
+        local hi = ceil(r(max)*4)/4 + 0.25
+        local xrange "`lo' `hi'"
+        if "`xlabel'" == "" {
+            local w = `hi' - `lo'
+            local step = cond(`w' > 3, 1, cond(`w' > 1.5, 0.5, 0.25))
+            local xlabel "`lo'(`step')`hi'"
+        }
+    }
+    if "`xlabel'" == "" local xlabel "`xrange'"
+
+    twoway ///
+        (rcap lb ub y, horizontal lcolor(`color') lwidth(medthick) msize(medlarge)) ///
+        (scatter y or, msymbol(D) msize(medium) mcolor(`color')) ///
+        (scatter y or, msymbol(none) mlabel(label) mlabposition(12) mlabgap(2) ///
+            mlabsize(`mlabsize') mlabcolor(black)), ///
+        xline(1, lcolor(gs8) lpattern(dash) lwidth(thin)) ///
+        xscale(range(`xrange')) xlabel(`xlabel', format(%4.2f) labsize(vsmall) grid glcolor(gs15)) ///
+        ylabel(`ylabels', labsize(vsmall) angle(0) nogrid) yscale(range(0.4 `=`nv'+0.7')) ///
+        ytitle("") xtitle(`"`xtitle'"', size(vsmall)) legend(off) scheme(s1mono) ///
+        graphregion(fcolor(white) lcolor(white) margin(l=25)) ///
+        plotregion(fcolor(white) lcolor(white) style(none) margin(zero)) ///
+        xsize(6.5) ysize(4) title(`"`title'"', size(small) position(11)) ///
+        saving(`"`save'"', replace)
+    restore
+end
+
+
+*--- C.1 Models -----------------------------------------------------------------
+set seed 12345
+bootstrap, $bsopts nodots: poisson current_fp  $all_dims5 $controls_model1 if current_fp < ., irr
+estimates store dec5_curfp
+
+set seed 12345
+bootstrap, $bsopts nodots: poisson aligned_use $all_dims5 $controls_model1 if current_fp < ., irr
+estimates store dec5_al_full
+
+set seed 12345
+bootstrap, $bsopts nodots: poisson aligned_use $all_dims5 $controls_model1 if current_fp == 1, irr
+estimates store dec5_al_user
+
+set seed 12345
+bootstrap, $bsopts nodots: poisson aligned_use $all_dims5 $controls_model1 if current_fp == 0, irr
+estimates store dec5_al_nonuser
+
+*--- C.2 Panels -----------------------------------------------------------------
+
+local prx xrange(0.5 1.5) xlabel(0.5(0.25)1.5) xtitle("Prevalence ratio (95% CI)")
+
+make_pr_plot, model(dec5_curfp)      vars($all_dims5) color(ebblue)  `prx' ///
+    title("(A) Current FP use — all women")      save("$dout/g1_curfpMain_pr.gph")
+make_pr_plot, model(dec5_al_full)    vars($all_dims5) color(maroon)  `prx' ///
+    title("(B) Aligned use — all women")         save("$dout/g2_aligned_fullMain_pr.gph")
+make_pr_plot, model(dec5_al_user)    vars($all_dims5) color(orange)  `prx' ///
+    title("(C) Aligned use — current FP users")  save("$dout/g3_aligned_userMain_pr.gph")
+make_pr_plot, model(dec5_al_nonuser) vars($all_dims5) color(emerald) `prx' ///
+    title("(D) Aligned use — non-users")         save("$dout/g4_aligned_nonuserMain_pr.gph")
+
+*--- C.3 Figure 1 ---------------------------------------------------------------
+graph combine ///
+    "$dout/g1_curfpMain_pr.gph" "$dout/g2_aligned_fullMain_pr.gph" ///
+    "$dout/g3_aligned_userMain_pr.gph" "$dout/g4_aligned_nonuserMain_pr.gph", ///
+    rows(2) cols(2) graphregion(fcolor(white) lcolor(white)) ///
+    imargin(tiny) xsize(10) ysize(8) scale(0.95)
+graph save   "$dout/fig1_decomp_4models_pr.gph", replace
+graph export "$dout/fig1_decomp_4models_pr.png", replace width(3000)
+
+ 
 /*------------------------------------------------------------------------------
   PART D. QUALITY OF CARE ~ EMPOWERMENT
 ------------------------------------------------------------------------------*/
@@ -637,6 +802,54 @@ local TABOPTS eform nobaselevels noomitted nonumbers eqlabels(none) collabels(no
 esttab m1 m2 m3 m4, `TABOPTS'
 esttab m1 m2 m3 m4 using "$dout/tableS_effectmod.csv", `TABOPTS' replace
 
+*--- F.1 Empowerment quartiles (by poisson model, Table S5) ----------------------------------------------------
+
+capture drop emp_q4
+xtile emp_q4 = $expo_mean if current_fp < . & !missing(aligned_use), nquantiles(4)
+label define q_lbl 1 "Q1 (lowest)" 2 "Q2" 3 "Q3" 4 "Q4 (highest)", replace
+label values emp_q4 q_lbl
+label variable emp_q4 "Empowerment quartile (emp_mean)"
+
+global emp_quartile emp_q4
+
+* ssc install estout, replace     // once
+
+*--- (1) Full sample, no interaction ------------------------------------------
+set seed 12345
+bootstrap, $bsopts: poisson aligned_use i.$emp_quartile $controls_model1 if current_fp < ., irr
+estadd local ctrl "Yes"
+estimates store m1
+
+*--- (2) Not currently using FP ------------------------------------------------
+set seed 12345
+bootstrap, $bsopts: poisson aligned_use i.$emp_quartile $controls_model1 if current_fp == 0, irr
+estadd local ctrl "Yes"
+estimates store m2
+
+*--- (3) Currently using FP ----------------------------------------------------
+set seed 12345
+bootstrap, $bsopts: poisson aligned_use i.$emp_quartile $controls_model1 if current_fp == 1, irr
+estadd local ctrl "Yes"
+estimates store m3
+
+*--- (4) Pooled with interaction ----------------------------------------------
+set seed 12345
+bootstrap, $bsopts: poisson aligned_use i.$emp_quartile##i.current_fp $controls_model1 if current_fp < ., irr
+testparm i.$emp_quartile#i.current_fp
+estadd scalar p_int = r(p)
+estadd local ctrl "Yes"
+estimates store m4
+
+*--- Table (exponentiated = prevalence ratios) --------------------------------
+esttab m1 m2 m3 m4, eform ci(2) b(2) ///
+    keep(*.$emp_quartile *.$emp_quartile#*.current_fp 1.current_fp) ///
+    stats(N ctrl p_int, labels("N" "Controls" "p (interaction)") fmt(0 0 3)) ///
+    mtitles("Full" "Non-users" "Users" "Interaction") ///
+    title("Prevalence ratios for aligned use by empowerment quartile") ///
+    star(* 0.10 ** 0.05 *** 0.01)
+ 
+
+
 *------------------------------------------------------------------------------
 *--- F.2 Alternative quality measure (person-centred FP; Sudhinaraset et al. 2018) -
 * [FIX] exposure $expo (was b_empowerment); same fractional-logit AME as D.2 (was glm ORs),
@@ -829,6 +1042,174 @@ graph combine ///
     imargin(tiny) xsize(10) ysize(8) scale(0.95)
 graph save   "$dout/figS2_decomp_8dims.gph", replace
 graph export "$dout/figS2_decomp_8dims.png", replace width(3000)
+ 
+ 
+*--- F.5.0 Check the standardized indices ---------------------------------------
+*===============================================================================
+* F.5 STANDARDIZED INDICES (per 1 SD): main ($expo_std) and alternative
+*     ($expo_alter_std). Logistic regression (odds ratios).
+*     Four stratified models + pooled interaction model, exported as one
+*     5-column table per index (same layout as A.6).
+* Requires: s_main (created in A.2), `sd_main_txt' and `sd_alt_txt' (F.5.0)
+*===============================================================================
+
+foreach idx in main alt {
+
+    if "`idx'" == "main" {
+        local E    $expo_std
+        local sfx  sd
+        local lab  "Empowerment (per 1 SD)"
+        local desc "main index"
+        local tag  "Main"
+    }
+    else {
+        local E    $expo_alter_std
+        local sfx  alt_sd
+        local lab  "Alternative empowerment (per 1 SD)"
+        local desc "alternative index (excludes the life course dimension and the religion item)"
+        local tag  "Alt"
+    }
+
+    *--- F.5.1 Current contraceptive use, all women -----------------------------
+    bootstrap, $bsopts: logit current_fp `E' $controls_model1 if s_main, or
+    estimates store current_use_`sfx'
+
+    *--- F.5.2 Aligned use, all women -------------------------------------------
+    bootstrap, $bsopts: logit aligned_use `E' $controls_model1 if s_main, or
+    estimates store full_`sfx'
+    di "`tag' (SD), all: N = " e(N) ", clusters = " e(N_clust) ", failed reps = " e(N_misreps)
+
+    *--- F.5.3 Aligned use, current users ---------------------------------------
+    bootstrap, $bsopts: logit aligned_use `E' $controls_model1 if s_main & current_fp == 1, or
+    estimates store users_`sfx'
+    di "`tag' (SD), users: failed reps = " e(N_misreps)             // [CHECK]
+
+    *--- F.5.4 Aligned use, non-users -------------------------------------------
+    bootstrap, $bsopts: logit aligned_use `E' $controls_model1 if s_main & current_fp == 0, or
+    estimates store nonusers_`sfx'
+    di "`tag' (SD), non-users: failed reps = " e(N_misreps)         // [CHECK]
+
+    *--- F.5.5 Pooled model with interaction ------------------------------------
+    bootstrap, $bsopts: logit aligned_use c.`E'##i.current_fp $controls_model1 if s_main, or
+    estimates store full_interact_`sfx'
+    di "`tag' (SD), interaction: failed reps = " e(N_misreps)       // [CHECK]
+
+    *--- F.5.6 Table S7 (`tag'): 5 models --------------------------------------
+    esttab current_use_`sfx' full_`sfx' users_`sfx' nonusers_`sfx' full_interact_`sfx' ///
+        using "$dout/tableS7_std_`idx'_results_logit.csv", replace plain       ///
+        eform nobaselevels noomitted                                           ///
+        cells(`"b(fmt(2) star) ci(fmt(2) par("(" "-" ")"))"')                  ///
+        wide nonumbers                                                         ///
+        mtitles("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users" "Aligned: interaction") ///
+        collabels("aOR" "95% CI")                                              ///
+        order(`E' 1.current_fp 1.current_fp#c.`E' c.`E'#1.current_fp)          ///
+        coeflabels(`E' "`lab'"                                                 ///
+                   1.current_fp "Currently using FP"                           ///
+                   1.current_fp#c.`E' "Empowerment x currently using"          ///
+                   c.`E'#1.current_fp "Empowerment x currently using")         ///
+        star(* 0.10 ** 0.05 *** 0.01)                                          ///
+        stats(N, fmt(0) labels("N"))                                           ///
+        note("Adjusted odds ratios per 1 SD increase in the `desc' (1 SD = `sd_`idx'_txt'' on the 0-1 scale), from logistic regression. Bootstrapped SEs (500 reps) clustered at facility level. Column 5: empowerment aOR refers to non-users; interaction term is the ratio of aORs (users vs non-users).")
+
+    *--- F.5.7 Interaction follow-up (figure + per-group effects) ---------------
+    * [NOTE] at() is in SD units. Check min/max from F.5.0 and trim -2/+2 if
+    *        the tails are sparse.
+    estimates restore full_interact_`sfx'
+
+    margins current_fp, at(`E' = (-2(.1)2))
+    marginsplot, ///
+        title("Predicted probability of aligned use (`desc', standardized)") ///
+        xtitle("Empowerment (SD from mean)") ytitle("Pr(aligned use)")
+    graph export "$dout/figS_interaction_margins_`idx'_sd_logit.png", replace width(3000)
+
+    margins, dydx(`E') at(current_fp = (0 1))                   // change in Pr per 1 SD
+    lincom `E', or                                               // aOR per 1 SD, non-users
+    lincom `E' + 1.current_fp#c.`E', or                          // aOR per 1 SD, users
+}
+
+ 
+*===============================================================================
+* F.5 STANDARDIZED INDICES (per 1 SD): main ($expo_std) and alternative
+*     ($expo_alter_std). Same structure as A.1-A.6: four stratified models +
+*     pooled interaction model, exported as one 5-column table per index.
+* [PR] modified Poisson (log link); bootstrap SEs replace robust variance
+* Requires: s_main (created in A.2), `sd_main_txt' and `sd_alt_txt' (F.5.0)
+*===============================================================================
+
+foreach idx in main alt {
+
+    if "`idx'" == "main" {
+        local E    $expo_std
+        local sfx  sd
+        local lab  "Empowerment (per 1 SD)"
+        local desc "main index"
+        local tag  "Main"
+    }
+    else {
+        local E    $expo_alter_std
+        local sfx  alt_sd
+        local lab  "Alternative empowerment (per 1 SD)"
+        local desc "alternative index (excludes the life course dimension and the religion item)"
+        local tag  "Alt"
+    }
+
+    *--- F.5.1 Current contraceptive use, all women -----------------------------
+    bootstrap, $bsopts: poisson current_fp `E' $controls_model1 if s_main, irr
+    estimates store current_use_`sfx'
+
+    *--- F.5.2 Aligned use, all women -------------------------------------------
+    bootstrap, $bsopts: poisson aligned_use `E' $controls_model1 if s_main, irr
+    estimates store full_`sfx'
+    di "`tag' (SD), all: N = " e(N) ", clusters = " e(N_clust) ", failed reps = " e(N_misreps)
+
+    *--- F.5.3 Aligned use, current users ---------------------------------------
+    bootstrap, $bsopts: poisson aligned_use `E' $controls_model1 if s_main & current_fp == 1, irr
+    estimates store users_`sfx'
+    di "`tag' (SD), users: failed reps = " e(N_misreps)             // [CHECK]
+
+    *--- F.5.4 Aligned use, non-users -------------------------------------------
+    bootstrap, $bsopts: poisson aligned_use `E' $controls_model1 if s_main & current_fp == 0, irr
+    estimates store nonusers_`sfx'
+    di "`tag' (SD), non-users: failed reps = " e(N_misreps)         // [CHECK]
+
+    *--- F.5.5 Pooled model with interaction ------------------------------------
+    bootstrap, $bsopts: poisson aligned_use c.`E'##i.current_fp $controls_model1 if s_main, irr
+    estimates store full_interact_`sfx'
+    di "`tag' (SD), interaction: failed reps = " e(N_misreps)       // [CHECK]
+
+    *--- F.5.6 Table S7 (`tag'): 5 models --------------------------------------
+    esttab current_use_`sfx' full_`sfx' users_`sfx' nonusers_`sfx' full_interact_`sfx' ///
+        using "$dout/tableS7_std_`idx'_results.csv", replace plain             ///
+        eform nobaselevels noomitted                                           ///
+        cells(`"b(fmt(2) star) ci(fmt(2) par("(" "-" ")"))"')                  ///
+        wide nonumbers                                                         ///
+        mtitles("Current use" "Aligned: all" "Aligned: users" "Aligned: non-users" "Aligned: interaction") ///
+        collabels("aPR" "95% CI")                                              ///
+        order(`E' 1.current_fp 1.current_fp#c.`E' c.`E'#1.current_fp)          ///
+        coeflabels(`E' "`lab'"                                                 ///
+                   1.current_fp "Currently using FP"                           ///
+                   1.current_fp#c.`E' "Empowerment x currently using"          ///
+                   c.`E'#1.current_fp "Empowerment x currently using")         ///
+        star(* 0.10 ** 0.05 *** 0.01)                                          ///
+        stats(N, fmt(0) labels("N"))                                           ///
+        note("Adjusted prevalence ratios per 1 SD increase in the `desc' (1 SD = `sd_`idx'_txt'' on the 0-1 scale), from modified Poisson regression (log link). Bootstrapped SEs (500 reps) clustered at facility level. Column 5: empowerment aPR refers to non-users; interaction term is the ratio of aPRs (users vs non-users).")
+
+    *--- F.5.7 Interaction follow-up (figure + per-group effects) ---------------
+    * [NOTE] at() is in SD units. Check min/max from F.5.0 and trim -2/+2 if
+    *        the tails are sparse.
+    estimates restore full_interact_`sfx'
+
+    margins current_fp, at(`E' = (-2(.1)2))
+    marginsplot, ///
+        title("Predicted prevalence of aligned use (`desc', standardized)") ///
+        xtitle("Empowerment (SD from mean)") ytitle("Pr(aligned use)")
+    graph export "$dout/figS_interaction_margins_`idx'_sd.png", replace width(3000)
+
+    margins, dydx(`E') at(current_fp = (0 1))                   // change in Pr per 1 SD
+    lincom `E', irr                                              // aPR per 1 SD, non-users
+    lincom `E' + 1.current_fp#c.`E', irr                         // aPR per 1 SD, users
+}
+
 
 /*==============================================================================
   END OF FILE
